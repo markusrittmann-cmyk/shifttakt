@@ -166,7 +166,12 @@
   }
   function dueDate(q){ if(q.renewalMode==='Einmalig') return null; if(q.renewalMode==='Festes Fälligkeitsdatum') return q.manualDueDate==null?null:appleDecode(q.manualDueDate); const d=appleDecode(q.completedOn); const x=new Date(d);x.setMonth(x.getMonth()+Math.max(1,q.renewalMonths||12));return x; }
   function qualificationWarnings(){ const now=startOfDay(new Date()),soon=addDays(now,60),r=[];for(const e of state.doc.employees){for(const q of e.qualifications||[]){const due=dueDate(q);if(due&&due<=soon)r.push({employee:e,q,due,overdue:due<now});}}return r.sort((a,b)=>a.due-b.due); }
-  function employeesForDept(id){ return state.doc.employees.filter(e=>e.departmentID===id).sort((a,b)=>a.name.localeCompare(b.name,'de')); }
+  function compareEmployeePlanningOrder(a,b){
+    const ar=Number.isFinite(Number(a?.rotationOrder))?Number(a.rotationOrder):Number.MAX_SAFE_INTEGER;
+    const br=Number.isFinite(Number(b?.rotationOrder))?Number(b.rotationOrder):Number.MAX_SAFE_INTEGER;
+    return ar-br || a.name.localeCompare(b.name,'de');
+  }
+  function employeesForDept(id){ return state.doc.employees.filter(e=>e.departmentID===id).sort(compareEmployeePlanningOrder); }
 
   // MARK: Rendering shell
   function renderShell(){ $('#loginView').classList.add('hidden');$('#appView').classList.remove('hidden');$('#orgName').textContent=state.context.organization_name;$('#displayName').textContent=state.context.display_name;$('#roleLabel').textContent=roleLabel(state.context.role); }
@@ -195,7 +200,7 @@
     const emps=state.doc.employees
       .filter(e=>dep==='all'||e.departmentID===dep)
       .filter(e=>!printIds||printIds.has(e.departmentID))
-      .sort((a,b)=>a.name.localeCompare(b.name,'de'));
+      .sort(compareEmployeePlanningOrder);
     const employeeScheduleRow=e=>`<tr class="schedule-employee-row" data-department-id="${esc(e.departmentID)}"><td class="name"><strong>${esc(e.name)}</strong><span>${esc(deptById(e.departmentID)?.name||'')} · ${esc(e.roleTitle||'')}</span></td>${days.map(d=>{const c=codeFor(e,d);return `<td class="schedule-cell ${isWeekend(d)?'weekend-col':''}" data-emp="${e.id}" data-date="${localISO(d)}">${c?`<span class="shift-pill s-${c}">${c}</span>`:''}</td>`}).join('')}</tr>`;
     const groupedScheduleRows=()=>{
       if(dep!=='all') return emps.map(employeeScheduleRow).join('');
@@ -398,7 +403,7 @@
     const fixedIds=new Set(fixed.map(x=>x.employee.id));
     const rotating=planningTeam
       .filter(e=>!fixedIds.has(e.id))
-      .sort((a,b)=>a.name.localeCompare(b.name,'de'));
+      .sort(compareEmployeePlanningOrder);
 
     const req=shift=>department.requirements?.find(r=>r.shift===shift)?.requiredStaff||0;
     const target={Früh:req('Früh'),Versetzt:req('Versetzt'),Spät:req('Spät'),Nacht:req('Nacht')};
@@ -420,7 +425,7 @@
     return {fixed,rotating,cycle};
   }
 
-  function rotationKind(e,weekIndex,team,activeKinds){const canonical=['Nacht','Spät','Versetzt','Früh'];const sorted=[...team].sort((a,b)=>a.name.localeCompare(b.name,'de'));const offset=Math.max(0,sorted.findIndex(x=>x.id===e.id));const raw=canonical[(weekIndex+offset)%canonical.length];if(activeKinds.has(raw))return raw;if(activeKinds.has('Früh'))return 'Früh';if(activeKinds.has('Versetzt'))return 'Versetzt';if(activeKinds.has('Spät'))return 'Spät';if(activeKinds.has('Nacht'))return 'Nacht';return 'Früh';}
+  function rotationKind(e,weekIndex,team,activeKinds){const canonical=['Nacht','Spät','Versetzt','Früh'];const sorted=[...team].sort(compareEmployeePlanningOrder);const offset=Math.max(0,sorted.findIndex(x=>x.id===e.id));const raw=canonical[(weekIndex+offset)%canonical.length];if(activeKinds.has(raw))return raw;if(activeKinds.has('Früh'))return 'Früh';if(activeKinds.has('Versetzt'))return 'Versetzt';if(activeKinds.has('Spät'))return 'Spät';if(activeKinds.has('Nacht'))return 'Nacht';return 'Früh';}
   function spread(vals){return vals.length?Math.max(...vals)-Math.min(...vals):0;}
 
   function generateYearProposal(deptId,year,strategy,onCallPolicy){
