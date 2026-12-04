@@ -316,6 +316,12 @@
   function openInviteModal(){showModal('Einladungscode erstellen',`<form id="inviteForm" class="stack"><label class="field">Rolle<select name="role"><option value="worker">Facharbeiter</option><option value="manager">Führungskraft</option><option value="admin">Administrator</option></select></label><button class="primary">Code erstellen</button></form><div id="inviteResult"></div>`);$('#inviteForm','#modalBody').onsubmit=async ev=>{ev.preventDefault();try{const role=new FormData(ev.target).get('role');const rows=await rpc('st_create_invite',{p_org:state.context.organization_id,p_role:role,p_expires_hours:168});const r=rows?.[0];$('#inviteResult','#modalBody').innerHTML=r?`<div class="ok-box" style="margin-top:14px"><strong>Einladungscode: ${esc(r.code)}</strong><br>Gültig bis ${esc(r.expires_at)}</div>`:'<div class="critical-box">Kein Code erhalten.</div>';}catch(e){toast(e.message,true);}};}
 
   // MARK: Year planner (port of Build 30 principles)
+  function nextWeekOnCallShift(rule){
+    if(rule==='Bereitschaft vor Nachtschicht')return 'Nacht';
+    if(rule==='Bereitschaft vor Spätschicht')return 'Spät';
+    return null;
+  }
+
   function renderYearPlan(){
     const root=$('#page-yearplan');if(!state.doc)return;
     const year=new Date().getFullYear(),depts=state.doc.departments;
@@ -324,7 +330,8 @@
       'Passend zur Wochenschicht',
       'Immer aus fester Schicht',
       'Wiederholendes Schichtmuster',
-      'Bereitschaft vor Nachtschicht'
+      'Bereitschaft vor Nachtschicht',
+      'Bereitschaft vor Spätschicht'
     ];
     root.innerHTML=`<div class="card">
       <div class="form-grid">
@@ -349,7 +356,7 @@
       if(rule==='Passend zur Wochenschicht')return 'Beim Modell „Je Schicht“ kommt jede Bereitschaft strikt aus derselben Wochenschicht. Ist dort niemand verfügbar, bleibt sie offen.';
       if(rule==='Immer aus fester Schicht')return 'Die Bereitschaft wird strikt mit Mitarbeitern aus der gewählten Wochenschicht besetzt.';
       if(rule==='Wiederholendes Schichtmuster')return 'Die Quellschicht folgt dem eingestellten 3-Wochen-Muster. Ist in der geforderten Schicht niemand verfügbar, bleibt die Bereitschaft offen.';
-      if(rule==='Bereitschaft vor Nachtschicht')return 'Der Mitarbeiter der Nachtschicht in der Folgewoche übernimmt automatisch den Samstag davor. Bei Abwesenheit bleibt die Bereitschaft offen.';
+      if(nextWeekOnCallShift(rule))return 'Ein Mitarbeiter der '+(nextWeekOnCallShift(rule)==='Nacht'?'Nachtschicht':'Spätschicht')+' in der Folgewoche übernimmt automatisch den Samstag davor. Ohne geeigneten Mitarbeiter bleibt die Bereitschaft offen.';
       return 'Bereitschaften werden möglichst gleichmäßig verteilt. Beim 2×10-h-Modell bleibt die bisherige Bevorzugung der Frühschicht erhalten.';
     };
     const syncOnCallControls=()=>{
@@ -377,8 +384,8 @@
       if(!deptId){toast('Bitte zuerst eine Abteilung wählen.',true);return;}
       const selectedDepartment=deptById(deptId);
       const selectedRule=$('#planOnCallRule',root).value;
-      if(selectedDepartment?.weekendOnCallEnabled&&selectedRule==='Bereitschaft vor Nachtschicht'&&(effectiveOnCallMode(selectedDepartment)!=='Samstag'||Math.max(1,selectedDepartment.wholeWeekendOnCallRequired||1)!==1)){
-        toast('Bereitschaft vor Nachtschicht benötigt das Modell Samstag mit genau einer Person. Bitte die Abteilungseinstellungen prüfen.',true);return;
+      if(selectedDepartment?.weekendOnCallEnabled&&nextWeekOnCallShift(selectedRule)&&(effectiveOnCallMode(selectedDepartment)!=='Samstag'||Math.max(1,selectedDepartment.wholeWeekendOnCallRequired||1)!==1)){
+        toast(selectedRule+' benötigt das Modell Samstag mit genau einer Person. Bitte die Abteilungseinstellungen prüfen.',true);return;
       }
       const policy={
         rule:selectedRule,
@@ -448,6 +455,7 @@
       fixedShift:department.weekendOnCallFixedShift||'Früh',
       pattern:Array.isArray(department.weekendOnCallPattern)&&department.weekendOnCallPattern.length===3?department.weekendOnCallPattern:['Früh','Spät','Nacht']
     };
+    const nextWeekShift=nextWeekOnCallShift(policy.rule);
     const generated=[],total={},shiftCount={},weekendCount={},prev={},gaps=[];let blocked=0,changes=0;
     team.forEach(e=>{total[e.id]=0;shiftCount[e.id]={};weekendCount[e.id]=0;});
     const hasAbs=(id,d)=>hasAbsenceInDoc(doc,id,d);
@@ -576,7 +584,7 @@
         }
   
         }
-      if(department.weekendOnCallEnabled&&weekend.length&&policy.rule!=='Bereitschaft vor Nachtschicht'){
+      if(department.weekendOnCallEnabled&&weekend.length&&!nextWeekShift){
         const occ=new Set(),mode=effectiveOnCallMode(department),blocks=[];
         const strictIds=targetShift=>{
           if(policy.rule==='Passend zur Wochenschicht')return targetShift?new Set(shiftThisWeek[targetShift]||[]):null;
@@ -618,21 +626,26 @@
         }
       }
     });
-    if(department.weekendOnCallEnabled&&policy.rule==='Bereitschaft vor Nachtschicht'){
+    if(department.weekendOnCallEnabled&&nextWeekShift){
       const allYearDays=weeks.flatMap(w=>w.days).filter(d=>d.getFullYear()===year);
       const saturdays=allYearDays.filter(d=>d.getDay()===6);
       for(const sat of saturdays){
         const nextMonday=addDays(sat,2),nextFriday=addDays(sat,6);
-        const nightIds=[...new Set(generated
+        // Only use the generated proposal within its year. At year-end,
+        // use existing assignments in the following year, never invent a future shift.
+        const nextYearAssignments=nextFriday.getFullYear()>year
+          ?(doc.assignments||[]).filter(a=>a.departmentID===deptId&&appleDecode(a.date).getFullYear()>year)
+          :[];
+        const nextShiftIds=[...new Set([...generated,...nextYearAssignments]
           .filter(a=>{
-            if(a.kind!=='Nacht')return false;
+            if(a.kind!==nextWeekShift)return false;
             const d=startOfDay(appleDecode(a.date));
-            return d>=startOfDay(nextMonday)&&d<=startOfDay(nextFriday);
+            return d>=startOfDay(nextMonday)&&d<=startOfDay(nextFriday)&&!hasAbs(a.employeeID,d);
           })
           .map(a=>a.employeeID))];
 
         const previousWorkdays=Array.from({length:5},(_,i)=>addDays(sat,-5+i));
-        const candidates=nightIds
+        const candidates=nextShiftIds
           .map(id=>team.find(e=>e.id===id))
           .filter(Boolean)
           .filter(e=>e.status==='Verfügbar'&&e.canTakeWeekendOnCall!==false&&employeeMatchesHalls(e,department))
