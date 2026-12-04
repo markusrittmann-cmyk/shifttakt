@@ -403,7 +403,7 @@
     const root=$('#planResults');if(!root)return;
     const names={balanced:'Zyklus ausgewogen',qualificationBalanced:'Zyklus + Qualifikation',fewChanges:'Wenig Wechsel'};
     const policy=state.planOnCallPolicy;
-    root.innerHTML=`${policy?`<div class="card"><strong>Bereitschaft:</strong> ${esc(policy.rule)}${policy.rule==='Immer aus fester Schicht'?` · ${esc(policy.fixedShift)}`:''}${policy.rule==='Wiederholendes Schichtmuster'?` · ${policy.pattern.map(esc).join(' → ')}`:''}</div>`:''}${state.planProposals.map((p,i)=>`<div class="plan-card"><h3>${names[p.strategy]}</h3><div class="plan-stats"><div class="plan-stat"><strong>${p.assignments.length}</strong><span>Einteilungen</span></div><div class="plan-stat ${p.gaps?'bad':''}"><strong>${p.gaps}</strong><span>offen</span></div><div class="plan-stat"><strong>${p.fairnessSpread}</strong><span>Gesamt Δ</span></div><div class="plan-stat"><strong>${p.weekendSpread}</strong><span>WE Δ</span></div><div class="plan-stat"><strong>${p.shiftChanges}</strong><span>Wechsel</span></div></div>${p.blockedByQualification?`<div class="critical-box">${p.blockedByQualification} Besetzungen scheitern an abgelaufenen Pflichtqualifikationen.</div>`:''}<div style="margin-top:12px"><button class="primary" data-apply-plan="${i}">Diesen Jahresplan übernehmen</button></div></div>`).join('')}`;
+    root.innerHTML=`${policy?`<div class="card"><strong>Bereitschaft:</strong> ${esc(policy.rule)}${policy.rule==='Immer aus fester Schicht'?` · ${esc(policy.fixedShift)}`:''}${policy.rule==='Wiederholendes Schichtmuster'?` · ${policy.pattern.map(esc).join(' → ')}`:''}</div>`:''}${state.planProposals.map((p,i)=>`<div class="plan-card"><h3>${names[p.strategy]}</h3>${p.strictRotation?`<div class="muted">${p.rotationCycle.length?`Fester Rotationszyklus: ${p.rotationCycle.map(esc).join(" → ")}`:"Feste Schichtzuordnung"} · Abwesenheitsvertretungen möglich</div>`:`<div class="warn-box">Kein einheitlicher Rotationszyklus mit den aktuellen Freigaben und Mindestbesetzungen möglich. Dieser Vorschlag nutzt eine flexible Verteilung.</div>`}<div class="plan-stats"><div class="plan-stat"><strong>${p.assignments.length}</strong><span>Einteilungen</span></div><div class="plan-stat ${p.gaps?'bad':''}"><strong>${p.gaps}</strong><span>offen</span></div><div class="plan-stat"><strong>${p.fairnessSpread}</strong><span>Gesamt Δ</span></div><div class="plan-stat"><strong>${p.weekendSpread}</strong><span>WE Δ</span></div><div class="plan-stat"><strong>${p.shiftChanges}</strong><span>Wechsel</span></div></div>${p.blockedByQualification?`<div class="critical-box">${p.blockedByQualification} Besetzungen scheitern an abgelaufenen Pflichtqualifikationen.</div>`:''}<div style="margin-top:12px"><button class="primary" data-apply-plan="${i}">Diesen Jahresplan übernehmen</button></div></div>`).join('')}`;
     $$('[data-apply-plan]',root).forEach(b=>b.onclick=()=>applyPlan(Number(b.dataset.applyPlan)));
   }
 
@@ -416,19 +416,22 @@
   function buildCyclicRotationPlan(department,team){
     const shifts=['Nacht','Spät','Versetzt','Früh'];
     const planningTeam=team.filter(e=>e.status==='Verfügbar');
+    const req=shift=>department.requirements?.find(r=>r.shift===shift)?.requiredStaff||0;
+    const target={Früh:req('Früh'),Versetzt:req('Versetzt'),Spät:req('Spät'),Nacht:req('Nacht')};
+    const minimum=target.Früh+target.Versetzt+target.Spät+target.Nacht;
+    target.Früh+=Math.max(0,planningTeam.length-minimum);
+
+    // A permission for an unused shift must not turn a fixed worker into a
+    // rotating worker. Classify using the actual weekly staffing targets.
+    const active=shifts.filter(s=>target[s]>0);
     const fixed=planningTeam
-      .map(e=>({employee:e,allowed:[...new Set((e.allowedShifts||[]).filter(s=>shifts.includes(s)))]}))
+      .map(e=>({employee:e,allowed:[...new Set((e.allowedShifts||[]).filter(s=>active.includes(s)))]}))
       .filter(x=>x.allowed.length===1)
       .map(x=>({employee:x.employee,shift:x.allowed[0]}));
     const fixedIds=new Set(fixed.map(x=>x.employee.id));
     const rotating=planningTeam
       .filter(e=>!fixedIds.has(e.id))
       .sort(compareEmployeePlanningOrder);
-
-    const req=shift=>department.requirements?.find(r=>r.shift===shift)?.requiredStaff||0;
-    const target={Früh:req('Früh'),Versetzt:req('Versetzt'),Spät:req('Spät'),Nacht:req('Nacht')};
-    const minimum=target.Früh+target.Versetzt+target.Spät+target.Nacht;
-    target.Früh+=Math.max(0,planningTeam.length-minimum);
     for(const item of fixed) target[item.shift]=(target[item.shift]||0)-1;
 
     if(shifts.some(s=>(target[s]||0)<0)) return null;
@@ -673,7 +676,7 @@
       }
     }
 
-    return {strategy,year,departmentID:deptId,assignments:generated,gaps:gaps.length,blockedByQualification:blocked,fairnessSpread:spread(team.map(e=>total[e.id]||0)),weekendSpread:spread(team.map(e=>weekendCount[e.id]||0)),shiftChanges:changes};
+    return {strategy,year,departmentID:deptId,assignments:generated,strictRotation:!!cyclicPlan,rotationCycle:cyclicPlan?.cycle||[],gaps:gaps.length,blockedByQualification:blocked,fairnessSpread:spread(team.map(e=>total[e.id]||0)),weekendSpread:spread(team.map(e=>weekendCount[e.id]||0)),shiftChanges:changes};
   }
 
   async function applyPlan(index){
